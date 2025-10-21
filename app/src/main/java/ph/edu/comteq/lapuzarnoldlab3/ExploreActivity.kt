@@ -236,7 +236,8 @@ fun Explore(modifier: Modifier = Modifier) {
                 // Visit Gallery button
                 Button(
                     onClick = {
-                       /*TODO*/
+                        val intent = Intent(context, GalleryActivity::class.java)
+                        context.startActivity(intent)
                     },
                     modifier = Modifier
                         .fillMaxWidth()

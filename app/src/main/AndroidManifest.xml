@@ -18,9 +18,10 @@
             android:theme="@style/Theme.LapuzArnoldLab3" />
 
         <activity android:name=".ExploreActivity"
-
-
             />
+        <activity android:name=".GalleryActivity"
+            />
+        
         <activity
             android:name=".MainActivity"
             android:exported="true"
