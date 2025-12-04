@@ -6,13 +6,19 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowForward
+import androidx.compose.material.icons.filled.Close // Changed from ArrowForward to Close for better context
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,13 +27,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.google.gson.Gson
 import ph.edu.comteq.lapuzarnoldlab3.ui.theme.LapuzArnoldLab3Theme
+import kotlin.math.absoluteValue
+
+
+// --- Data Classes ---
 
 data class Artwork(
     val title: String,
@@ -76,18 +88,21 @@ object MockData {
 
     val artists = listOf(leonardoDaVinci, michelangelo)
 }
+
 enum class ArtworkShape {
     CIRCLE,
     ARCHED_TOP,
     BOX
 }
 
+// --- JSON Loading Function ---
+
 fun loadArtworksFromJson(context: Context): List<Artwork> {
     return try {
         val fileName = "artworks.json"
         val inputStream = context.assets.open(fileName)
         val jsonString = inputStream.bufferedReader().use { it.readText() }
-        val gson = com.google.gson.Gson()
+        val gson = Gson()
         val artworkArray = gson.fromJson(jsonString, Array<Artwork>::class.java)
 
         Log.d("JSON_DEBUG", "Loaded ${artworkArray.size} artworks successfully using GSON")
@@ -99,11 +114,14 @@ fun loadArtworksFromJson(context: Context): List<Artwork> {
                 title = "Error Loading JSON",
                 years = "N/A",
                 born_at = "N/A",
-                comment = "Failed to load artworks.json. Check 1) JSON file syntax and 2) GSON dependency. Default data is shown for one item."
+                comment = "Failed to load artworks.json. Default data is shown for one item."
             )
         )
     }
 }
+
+// --- Activity ---
+
 class GalleryActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -116,41 +134,23 @@ class GalleryActivity : ComponentActivity() {
     }
 }
 
+// --- Theme Constants ---
+
 val RenaissanceGold = Color(0xFFC7A747)
 val BackgroundColor = Color(0xFFEDEADF)
 val DarkBackground = Color(0xFF262626)
 val ImageArcRadius = 80.dp
 
 
+// --- Gallery Composable (Main Screen) ---
+
 @Composable
 fun Gallery() {
     val context = LocalContext.current
     val allArtworks = remember { loadArtworksFromJson(context) }
-    var selectedArtworkData by remember { mutableStateOf<Pair<String, Int>?>(null) }
 
-    val exhibitData = remember(selectedArtworkData) {
-        val (name, imageId) = selectedArtworkData ?: Pair("Lady Ermine", R.drawable.lady_ermine)
-        val nameToMatch = name.trim().lowercase()
-        val artworkDetails = allArtworks.firstOrNull { it.title.trim().lowercase() == nameToMatch }
-        val isErrorState = allArtworks.size == 1 && allArtworks.first().title.contains("Error")
-
-        val finalArtwork = if (isErrorState) {
-            allArtworks.first()
-        } else {
-            artworkDetails
-                ?: allArtworks.firstOrNull { it.title.trim().lowercase() == "lady ermine" }
-                ?: Artwork(
-                    title = name,
-                    years = "Data Missing",
-                    born_at = "Unknown",
-                    comment = "Could not find specific data for '$name' in JSON."
-                )
-        }
-        ExhibitData(
-            artwork = finalArtwork,
-            imageResId = imageId
-        )
-    }
+    // NEW STATE: Stores the selected Artist and the index of the clicked artwork
+    var selectedExhibitState by remember { mutableStateOf<Pair<Artist, Int>?>(null) }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -163,24 +163,45 @@ fun Gallery() {
             modifier = Modifier.fillMaxSize().alpha(0.2f)
         )
 
-        if (selectedArtworkData != null) {
-            ExhibitPage(
-                exhibitData = exhibitData,
-                onBackClick = { selectedArtworkData = null }
+        if (selectedExhibitState != null) {
+            val (artist, initialIndex) = selectedExhibitState!!
+
+            // Compute the list of ExhibitData based on the selected artist
+            val artistExhibitList = remember(artist) {
+                artist.artworkNames.mapIndexed { index, name ->
+                    val imageResId = artist.artworkImageResIds[index]
+                    val nameToMatch = name.trim().lowercase()
+
+                    // Look up details from JSON, fall back to default if not found
+                    val artworkDetails = allArtworks.firstOrNull { it.title.trim().lowercase() == nameToMatch }
+                        ?: Artwork(title = name, years = "N/A", born_at = "Unknown", comment = "Data Missing in JSON.")
+
+                    ExhibitData(artwork = artworkDetails, imageResId = imageResId)
+                }
+            }
+
+            // Call the NEW scrollable detail page
+            ExhibitPageScrollable(
+                exhibitList = artistExhibitList,
+                initialArtworkIndex = initialIndex,
+                onBackClick = { selectedExhibitState = null }
             )
         } else {
+            // Call ArtistPageContent, passing the new click handler
             ArtistPageContent(
                 artists = MockData.artists,
-                onArtworkClick = { name, resId -> selectedArtworkData = Pair(name, resId) }
+                onArtworkClick = { artist, artworkIndex -> selectedExhibitState = Pair(artist, artworkIndex) }
             )
         }
     }
 }
 
 
+// --- ArtistPage Content Composable ---
 
 @Composable
-fun ArtistPageContent(artists: List<Artist>, onArtworkClick: (String, Int) -> Unit) {
+// UPDATED SIGNATURE: Takes Artist object and Int index
+fun ArtistPageContent(artists: List<Artist>, onArtworkClick: (Artist, Int) -> Unit) {
     var selectedTabIndex by remember { mutableStateOf(0) }
     val tabs = listOf("Artists", "Artworks")
     var searchQuery by remember { mutableStateOf("") }
@@ -194,7 +215,7 @@ fun ArtistPageContent(artists: List<Artist>, onArtworkClick: (String, Int) -> Un
     ) {
 
         HeaderSection(
-            title = "Explore the art of\nRenaissance",
+            title = "Explore the art of Renaissance",
             searchQuery = searchQuery,
             onSearchQueryChange = { searchQuery = it }
         )
@@ -213,12 +234,14 @@ fun ArtistPageContent(artists: List<Artist>, onArtworkClick: (String, Int) -> Un
                 modifier = Modifier.padding(bottom = 20.dp)
             ) {
                 artists.forEachIndexed { index, artist ->
+                    // Alternate between normal and mirrored layout
                     if (index % 2 == 0) {
                         ArtistItem(artist = artist, onArtworkClick = onArtworkClick)
                     } else {
                         MirroredArtistItem(artist = artist, onArtworkClick = onArtworkClick)
                     }
 
+                    // Add a divider between artists
                     Divider(
                         color = Color.LightGray.copy(alpha = 0.5f),
                         thickness = 1.dp,
@@ -230,8 +253,11 @@ fun ArtistPageContent(artists: List<Artist>, onArtworkClick: (String, Int) -> Un
     }
 }
 
+// --- Artist Item Composables ---
+
 @Composable
-fun ArtistItem(artist: Artist, onArtworkClick: (String, Int) -> Unit) {
+// UPDATED SIGNATURE
+fun ArtistItem(artist: Artist, onArtworkClick: (Artist, Int) -> Unit) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
     ) {
@@ -281,7 +307,8 @@ fun ArtistItem(artist: Artist, onArtworkClick: (String, Int) -> Unit) {
 
                 ArtworkImage(
                     resourceId = imageResId,
-                    onClick = { onArtworkClick(artworkName, imageResId) },
+                    // UPDATED CLICK HANDLER: Pass Artist object and Index
+                    onClick = { onArtworkClick(artist, index) },
                     shapeType = shape
                 )
             }
@@ -290,11 +317,13 @@ fun ArtistItem(artist: Artist, onArtworkClick: (String, Int) -> Unit) {
 }
 
 @Composable
-fun MirroredArtistItem(artist: Artist, onArtworkClick: (String, Int) -> Unit) {
+// UPDATED SIGNATURE
+fun MirroredArtistItem(artist: Artist, onArtworkClick: (Artist, Int) -> Unit) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
         horizontalAlignment = Alignment.End
     ) {
+
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(bottom = 12.dp)
@@ -343,13 +372,16 @@ fun MirroredArtistItem(artist: Artist, onArtworkClick: (String, Int) -> Unit) {
 
                 ArtworkImage(
                     resourceId = imageResId,
-                    onClick = { onArtworkClick(artworkName, imageResId) },
+                    // UPDATED CLICK HANDLER: Pass Artist object and Index
+                    onClick = { onArtworkClick(artist, index) },
                     shapeType = shape
                 )
             }
         }
     }
 }
+
+// --- Artwork Image Composable (Remains the same) ---
 
 @Composable
 fun ArtworkImage(resourceId: Int, onClick: () -> Unit, shapeType: ArtworkShape) {
@@ -377,17 +409,19 @@ fun ArtworkImage(resourceId: Int, onClick: () -> Unit, shapeType: ArtworkShape) 
     )
 }
 
+// --- Header Section Composable (Remains the same) ---
+
 @Composable
 fun HeaderSection(title: String, searchQuery: String, onSearchQueryChange: (String) -> Unit) {
     Column(modifier = Modifier.padding(20.dp)) {
         Text(
-            text = title.substringBefore('\n'),
+            text = title.substringBeforeLast(' '),
             fontSize = 32.sp,
             fontWeight = FontWeight.Light,
             color = Color.Black
         )
         Text(
-            text = title.substringAfter('\n'),
+            text = title.substringAfterLast(' ', ""),
             fontSize = 32.sp,
             fontWeight = FontWeight.Bold,
             color = RenaissanceGold
@@ -425,6 +459,8 @@ fun HeaderSection(title: String, searchQuery: String, onSearchQueryChange: (Stri
     }
 }
 
+// --- Tab Section Composable (Remains the same) ---
+
 @Composable
 fun TabSection(tabs: List<String>, selectedTabIndex: Int, onTabSelected: (Int) -> Unit) {
     Row(
@@ -459,106 +495,206 @@ fun TabSection(tabs: List<String>, selectedTabIndex: Int, onTabSelected: (Int) -
     }
 }
 
+// --- NEW Scrollable Exhibit Page (Replaces ExhibitPage) ---
+
 @Composable
-fun ExhibitPage(exhibitData: ExhibitData, onBackClick: () -> Unit) {
-    val artwork = exhibitData.artwork
-    val imageResId = exhibitData.imageResId
+fun ExhibitPageScrollable(
+    exhibitList: List<ExhibitData>,
+    initialArtworkIndex: Int,
+    onBackClick: () -> Unit
+) {
+    // State to control the scrolling
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialArtworkIndex)
+
+    // Derived state to get the index of the item closest to the center
+    val centralItemIndex by remember {
+        derivedStateOf {
+            if (listState.layoutInfo.visibleItemsInfo.isEmpty()) {
+                initialArtworkIndex
+            } else {
+                val center = listState.layoutInfo.viewportSize.width / 2
+                listState.layoutInfo.visibleItemsInfo
+                    .minByOrNull { (it.offset + it.size / 2 - center).absoluteValue }
+                    ?.index ?: initialArtworkIndex
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(DarkBackground)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(WindowInsets.systemBars.asPaddingValues())
-                .verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally
+        // LazyRow allows horizontal scrolling between exhibit items
+        LazyRow(
+            modifier = Modifier.fillMaxSize().padding(bottom = 150.dp), // Pushed up from the bottom
+            state = listState,
+            // Padding to allow items at the ends to be centered. Also creates the peeking effect.
+            contentPadding = PaddingValues(horizontal = 48.dp), // Slightly reduced padding
+            horizontalArrangement = Arrangement.spacedBy(16.dp), // Slightly reduced spacing
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .height(450.dp)
-            ) {
-                Image(
-                    painter = painterResource(id = imageResId),
-                    contentDescription = artwork.title,
-                    contentScale = ContentScale.Crop,
+            items(exhibitList.size) { index ->
+                val exhibitData = exhibitList[index]
+
+                val itemInfo = listState.layoutInfo.visibleItemsInfo.find { it.index == index }
+                val centeringOffset = if (itemInfo != null) {
+                    val center = listState.layoutInfo.viewportSize.width / 2
+                    (itemInfo.offset + itemInfo.size / 2 - center).toFloat()
+                } else {
+                    0f
+                }
+
+                // Adjusted scale for a more subtle effect
+                val scale = 1f - 0.15f * (centeringOffset.absoluteValue / (listState.layoutInfo.viewportSize.width / 2f))
+
+                // Adjusted rotation for a more subtle effect
+                val rotation = -8f * (centeringOffset / (listState.layoutInfo.viewportSize.width / 2f))
+
+                // Using a slightly larger width for the central item to be clearer
+                Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(topStart = ImageArcRadius, topEnd = ImageArcRadius))
-                )
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .height(80.dp)
-                        .background(RenaissanceGold),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .fillParentMaxWidth(0.8f) // Increased from 0.75f to 0.8f
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            rotationY = rotation
+                        }
                 ) {
-                    Column(
-                        modifier = Modifier.padding(start = 20.dp)
-                    ) {
-                        Text(
-                            text = artwork.title,
-                            color = DarkBackground,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "${artwork.years}, ${artwork.born_at}",
-                            color = DarkBackground.copy(alpha = 0.8f),
-                            fontSize = 12.sp
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(60.dp)
-                            .background(DarkBackground)
-                            .clickable(onClick = onBackClick),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.ArrowForward,
-                            contentDescription = "Go back to list",
-                            tint = RenaissanceGold,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
+                    ArtworkDisplayCard(exhibitData = exhibitData)
                 }
             }
+        }
+        
+        // This Column will hold the fading quote at the bottom of the screen
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(bottom = 60.dp) // Adjusted padding
+        ) {
+            // AnimatedContent provides a nice fade transition for the text
+            AnimatedContent(
+                targetState = centralItemIndex,
+                transitionSpec = {
+                    // Fade in new content and fade out old content
+                    (fadeIn(animationSpec = tween(600)) togetherWith fadeOut(animationSpec = tween(600)))
+                }, label = "quote-animation"
+            ) { targetIndex ->
+                if (targetIndex in exhibitList.indices) {
+                    val exhibitData = exhibitList[targetIndex]
+                    // Extracted Quote UI
+                    QuoteSection(comment = exhibitData.artwork.comment)
+                }
+            }
+        }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(top = 40.dp, bottom = 40.dp),
-                verticalAlignment = Alignment.Top
+
+        // Close button (Top-left, for consistency)
+        IconButton(
+            onClick = onBackClick,
+            modifier = Modifier
+                .padding(WindowInsets.systemBars.asPaddingValues())
+                .padding(16.dp)
+                .align(Alignment.TopStart)
+                .background(Color.Black.copy(alpha = 0.5f), shape = CircleShape)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "Back to Gallery",
+                tint = Color.White
+            )
+        }
+    }
+}
+
+@Composable
+fun QuoteSection(comment: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 30.dp)
+            .padding(top = 20.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            text = "“",
+            fontSize = 100.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = Color.White.copy(alpha = 0.3f),
+            modifier = Modifier
+                .offset(x = (-10).dp, y = (-40).dp)
+                .wrapContentSize(align = Alignment.TopStart)
+        )
+
+        Text(
+            text = comment,
+            color = Color.White,
+            fontSize = 18.sp,
+            lineHeight = 24.sp,
+            fontWeight = FontWeight.Light,
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 8.dp)
+                .padding(top = 16.dp)
+        )
+    }
+}
+
+// Extracted the visual card structure for reuse in LazyRow
+@Composable
+fun ArtworkDisplayCard(exhibitData: ExhibitData) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(500.dp) // Increased height for a larger appearance
+            // Clip the box to maintain the arc shape from the original design
+            .clip(RoundedCornerShape(topStart = ImageArcRadius, topEnd = ImageArcRadius))
+    ) {
+        Image(
+            painter = painterResource(id = exhibitData.imageResId),
+            contentDescription = exhibitData.artwork.title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        // Info Bar
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .height(80.dp)
+                .background(RenaissanceGold),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                modifier = Modifier.padding(start = 20.dp)
             ) {
-
                 Text(
-                    text = "“",
-                    fontSize = 100.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White.copy(alpha = 0.3f),
-                    modifier = Modifier
-                        .offset(x = (-10).dp, y = (-30).dp)
-                        .wrapContentSize(align = Alignment.TopStart)
-                )
-
-                Text(
-                    text = artwork.comment,
-                    color = Color.White,
+                    text = exhibitData.artwork.title,
+                    color = DarkBackground,
                     fontSize = 18.sp,
-                    lineHeight = 24.sp,
-                    fontWeight = FontWeight.Light,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 8.dp)
-                        .padding(top = 16.dp)
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${exhibitData.artwork.years}, ${exhibitData.artwork.born_at}",
+                    color = DarkBackground.copy(alpha = 0.8f),
+                    fontSize = 12.sp
+                )
+            }
+            // Arrow icon inside the gold bar (as seen in the video)
+            Box(
+                modifier = Modifier
+                    .size(60.dp)
+                    .background(DarkBackground), // Black box overlay
+                contentAlignment = Alignment.Center
+            ) {
+                // Forward arrow icon (as seen in the video for Litta Madonna/Lady Ermine)
+                Icon(
+                    painter = painterResource(id = R.drawable.chevron_right), // Assuming you have a standard forward arrow drawable
+                    contentDescription = "Next artwork",
+                    tint = RenaissanceGold,
+                    modifier = Modifier.size(28.dp)
                 )
             }
         }
